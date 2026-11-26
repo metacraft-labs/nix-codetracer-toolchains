@@ -162,6 +162,24 @@ Add to `specificVersions` in `languages/rust/default.nix`:
 };
 ```
 
+## Tests
+
+The tests are the `tests/check_*.py` scripts. They run against the real
+flake (`nix eval` across every declared system, `nix build .#nimble`, a real
+`nimble install`), so they are not flake checks; `nix flake check` only builds
+the exported packages. Run them all with:
+
+```bash
+nix shell --inputs-from . nixpkgs#python3 nixpkgs#git --command \
+  python3 tests/run_tests.py
+```
+
+`tests/run_tests.py NAME...` runs only the named tests. CI runs every test
+in the `tests | x86_64-linux` job of `.github/workflows/ci.yml`, and
+`nimble-git-env` again in `tests | aarch64-darwin` against the macOS nimble.
+None is manual-only. A new script must be registered in `TESTS` in
+`tests/run_tests.py`; `tests/check_tests_are_scheduled.py` fails until it is.
+
 ## Related Projects
 
 - [nix-nim-development](https://github.com/metacraft-labs/nix-nim-development) - Nim langserver and packages
