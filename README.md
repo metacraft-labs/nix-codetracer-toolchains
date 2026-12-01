@@ -177,8 +177,20 @@ nix shell --inputs-from . nixpkgs#python3 nixpkgs#git --command \
 `tests/run_tests.py NAME...` runs only the named tests. CI runs every test
 in the `tests | x86_64-linux` job of `.github/workflows/ci.yml`, and
 `nimble-git-env` again in `tests | aarch64-darwin` against the macOS nimble.
-None is manual-only. A new script must be registered in `TESTS` in
-`tests/run_tests.py`; `tests/check_tests_are_scheduled.py` fails until it is.
+None of the `tests/check_*.py` scripts is manual-only. A new one must be
+registered in `TESTS` in `tests/run_tests.py`;
+`tests/check_tests_are_scheduled.py` fails until it is.
+
+On a host shared by several checkouts, the `nix build .#nimble` above takes a
+[RunQuota](https://github.com/metacraft-labs/runquota) lease and runs at the
+width it was granted (`scripts/runquota-bridge.sh`; `RQ=` turns it off, and
+where `runquota` is not installed the build runs as before).
+`tests/test_runquota_bridge.sh [--mutate]` checks that bound against a
+private `runquotad`. It is the exception: CI does not run it, because it needs
+`runquota` and `runquotad` on `PATH` and the CI shells do not carry them yet,
+and `tests/check_tests_are_scheduled.py`, which looks only at
+`tests/check_*.py`, does not report it. Run it by hand after changing either
+the bridge or `nimble_binary()`.
 
 ## Related Projects
 

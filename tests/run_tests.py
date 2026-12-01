@@ -27,11 +27,18 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 TESTS_DIR = ROOT / "tests"
 
+# Heavy builds run under a RunQuota lease when the host has one: the bridge
+# runs `runquota run -- CMD`, whose nix adapter adds `--max-jobs 1 --cores N`
+# from the grant, and runs CMD unchanged where RunQuota is absent (as in CI
+# today). RQ= turns it off. See scripts/runquota-bridge.sh and
+# tests/test_runquota_bridge.sh.
+RQ_BRIDGE = [str(ROOT / "scripts" / "runquota-bridge.sh"), "run", "--"]
+
 
 def nimble_binary():
     """Build the flake's patched nimble for this host and return its path."""
     result = subprocess.run(
-        ["nix", "build", "--no-link", "--print-out-paths", f"{ROOT}#nimble"],
+        [*RQ_BRIDGE, "nix", "build", "--no-link", "--print-out-paths", f"{ROOT}#nimble"],
         capture_output=True,
         text=True,
     )

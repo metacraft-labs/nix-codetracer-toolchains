@@ -1,0 +1,242 @@
+#!/usr/bin/env bash
+# test_runquota_bridge
+#
+# RQE-M6b: the one heavy local build of this repository, the `nix build .#nimble` that
+# tests/run_tests.py runs before the nimble-git-env test, takes a RunQuota lease and runs at the
+# granted width instead of assuming every core is its own. A build that lost its bridge still PASSES
+# (nix just runs wider), so only a test of the bound itself can notice. This is that test.
+#
+# WHAT IS REAL. A private `runquotad` (small CPU budget, socket in a scratch directory,
+# RUNQUOTA_SOCKET + RUNQUOTA_ENDPOINT_SCOPE=private, so no other daemon is touched); the REAL
+# `runquota run` with its REAL `nix` adapter; the REAL scripts/runquota-bridge.sh; and the REAL
+# `nimble_binary()` of tests/run_tests.py, imported and called by several sessions at once. The
+# runner is copied into a scratch tree (so the negative control can edit the copy); scripts/ is
+# symlinked, so the bridge under test is the real one.
+#
+# WHAT IS STUBBED, AND WHY. `nix` is a shim first on PATH. The real command builds the patched nimble
+# and its compiler (long, and the unit under test is WHICH commands reach the bridge and WITH WHAT
+# ARGUMENTS, not what nix does). The shim records argv and RUNQUOTA_RUN_WIDTH, prints a store path
+# as `--print-out-paths` would, then starts one `sleep $STUB_SLEEP` per slot nix would use
+# (max-jobs x cores; unconstrained is modelled as 8) and waits. STUB_SLEEP is unique to this run
+# (derived from its pid), so sampling /proc by exact command line counts this run's slots only, even
+# when another copy of a test of this shape runs on the same host. Not exercised: real nix's handling
+# of --max-jobs/--cores, and remote builders (`--max-jobs 1` limits local jobs only).
+#
+# WHAT IT ASSERTS
+#   1. static: every list in tests/*.py that holds the words "nix", "build" (parsed with Python's
+#      ast, so a list split over lines counts) starts with *RQ_BRIDGE;
+#   2. nimble_binary(): `--max-jobs 1 --cores N` arrives right after `build`, the rest of argv is
+#      unchanged and in order, and the returned path is the stub's output (stdout passes through);
+#   3. N sessions at once never exceed the budget AND exceed 1;
+#   4. a failing build still raises with nix's message;
+#   5. controls: RQ= is off, a runquota lacking the verb is not used, no runquota on PATH runs nix
+#      unchanged;
+#   6. NEGATIVE CONTROL (--mutate): the bridge is deleted from a copy of run_tests.py and the same
+#      measurement must then exceed the budget. Prints "MUTATION KILLED" when it does.
+#
+# Needs runquota and runquotad on PATH; not run in CI, whose shells carry no runquota yet.
+# Usage: tests/test_runquota_bridge.sh [--mutate]
+set -uo pipefail
+
+MUTATE=0
+[ "${1:-}" = "--mutate" ] && MUTATE=1
+REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
+BUDGET=3
+SESSIONS=6
+PASS=0; FAILED=0
+pass() { PASS=$((PASS + 1)); echo "  ok   $1"; }
+fail() { FAILED=$((FAILED + 1)); echo "  FAIL $1"; }
+die() { echo "test_runquota_bridge: $*" >&2; exit 2; }
+assert_eq() { if [ "$2" = "$3" ]; then pass "$1"; else fail "$1 (expected [$2], got [$3])"; fi; }
+assert_ge() { if [ "$3" -ge "$2" ]; then pass "$1 ($3 >= $2)"; else fail "$1 (expected >= $2, got $3)"; fi; }
+assert_le() { if [ "$3" -le "$2" ]; then pass "$1 ($3 <= $2)"; else fail "$1 (expected <= $2, got $3)"; fi; }
+assert_contains() { case "$3" in *"$2"*) pass "$1" ;; *) fail "$1 (missing [$2] in [$3])" ;; esac; }
+
+command -v runquota >/dev/null || die "runquota and runquotad are required on PATH"
+command -v runquotad >/dev/null || die "runquota and runquotad are required on PATH"
+PY="$(command -v python3)" || die "python3 is required"
+
+# A Unix socket path is limited to ~100 bytes: keep the scratch directory under a short parent.
+S="$(mktemp -d "/tmp/rqd.XXXXXX")" || die "mktemp failed"
+DAEMON_PID=""
+cleanup() {
+  [ -n "${RQB_KEEP:-}" ] && { echo "kept $S" >&2; return; }
+  # Stop only the daemon this script started, and only if the pid still names it.
+  if [ -n "$DAEMON_PID" ] && ps -o args= -p "$DAEMON_PID" 2>/dev/null | grep -q -- "--socket $S/rq.sock"; then
+    kill "$DAEMON_PID" 2>/dev/null
+  fi
+  rm -rf "$S"
+}
+trap cleanup EXIT
+
+# --- the tree under test: a scratch copy of the real runner (or of the mutated one) --------------
+TREE="$S/tree"
+mkdir -p "$TREE/tests" || die "mkdir"
+ln -s "$REPO_ROOT/scripts" "$TREE/scripts"
+if [ "$MUTATE" = 1 ]; then
+  # Delete the bridge from every call site: `[*RQ_BRIDGE, "nix", "build", ...]` becomes `["nix", ...]`.
+  sed -e 's/\*RQ_BRIDGE, //g' "$REPO_ROOT/tests/run_tests.py" >"$TREE/tests/run_tests.py" || die "mutate"
+  grep -q '\*RQ_BRIDGE' "$TREE/tests/run_tests.py" && die "the mutation left a bridge in place"
+else
+  cp "$REPO_ROOT/tests/run_tests.py" "$TREE/tests/run_tests.py" || die "copy run_tests.py"
+fi
+
+# --- private daemon ------------------------------------------------------------------------------
+export RUNQUOTA_SOCKET="$S/rq.sock" RUNQUOTA_ENDPOINT_SCOPE=private
+# The daemon subtracts the host's background CPU demand (from its busy share) from the budget and
+# stops widening under CPU pressure. On a loaded shared host both vary from run to run and can leave
+# room for a single slot only, which fails the "more than one slot" check for reasons that have
+# nothing to do with the bridge (seen once in 13 runs on a fully busy 32-CPU host). Both are read
+# from files held at zero instead, as runquota's own admission tests do; the bound under test is
+# the budget, which is unchanged.
+printf 'some avg10=0.00 avg60=0.00 avg300=0.00 total=0\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n' >"$S/psi"
+printf '0\n' >"$S/host-busy"
+runquotad --socket "$S/rq.sock" --cpu-milli $((BUDGET * 1000)) --memory-bytes 17179869184 \
+  --no-write-stats --cpu-pressure-file "$S/psi" --host-cpu-busy-file "$S/host-busy" --estimate-db "$S/est.db" --observation-db "$S/obs.db" --log-file "$S/rqd.log" \
+  >"$S/rqd.out" 2>&1 &
+DAEMON_PID=$!
+for _ in $(seq 100); do runquota status >/dev/null 2>&1 && break; sleep 0.1; done
+runquota status >/dev/null 2>&1 || die "the private runquotad did not answer: $(tail -3 "$S/rqd.log" "$S/rqd.out" 2>/dev/null)"
+
+# --- the nix stub --------------------------------------------------------------------------------
+STUB_SLEEP="0.25$(printf '%07d' "$$")"; export STUB_SLEEP
+mkdir -p "$S/bin"
+cat >"$S/bin/nix" <<'EOF2'
+#!/usr/bin/env bash
+# test shim: record argv and the granted width, answer like nix, hold the slots a build would use.
+[ "${1:-}" = build ] || exit 0
+# One write per line: sessions append at once, and a line written in pieces interleaves.
+line="$(printf 'nix-build W=%s' "${RUNQUOTA_RUN_WIDTH:-unset}"; for a in "$@"; do printf ' [%s]' "$a"; done)"
+printf '%s\n' "$line" >>"$NIX_STUB_LOG"
+if [ -n "${NIX_STUB_FAIL:-}" ]; then echo "error: stub build failed" >&2; exit 7; fi
+jobs=1; cores=8
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --max-jobs|-j) jobs="$2"; shift ;;
+    --cores) cores="$2"; shift ;;
+  esac
+  shift
+done
+for _ in $(seq $((jobs * cores))); do sleep "$STUB_SLEEP" & done
+wait
+echo "/nix/store/00000000000000000000000000000000-nimble-stub"
+EOF2
+chmod +x "$S/bin/nix"
+export PATH="$S/bin:$PATH" NIX_STUB_LOG="$S/stub.log"
+unset RUNQUOTA_RUN_WIDTH RQ NIX_STUB_FAIL
+
+cat >"$S/sample.py" <<'EOF2'
+import os, sys, time
+stop, out, dur = sys.argv[1], sys.argv[2], sys.argv[3]
+want = b'sleep\x00' + dur.encode() + b'\x00'
+peak = 0
+while not os.path.exists(stop):
+    n = 0
+    for p in os.listdir('/proc'):
+        if p.isdigit():
+            try:
+                with open('/proc/%s/cmdline' % p, 'rb') as f:
+                    if f.read() == want:
+                        n += 1
+            except OSError:
+                pass
+    peak = max(peak, n)
+    time.sleep(0.005)
+open(out, 'w').write(str(peak))
+EOF2
+
+# nimble: call the real nimble_binary() of the runner in TREE; prints its return value.
+nimble() {
+  "$PY" -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); import run_tests; print(run_tests.nimble_binary())' "$TREE/tests"
+}
+
+# measure_peak <label>: SESSIONS sessions at once; print the peak slots in use.
+measure_peak() {
+  local label="$1" pids=() sp i p
+  rm -f "$S/stop" "$S/peak.$label"; : >"$NIX_STUB_LOG"
+  python3 -I "$S/sample.py" "$S/stop" "$S/peak.$label" "$STUB_SLEEP" & sp=$!
+  for i in $(seq "$SESSIONS"); do
+    nimble >"$S/session.$label.$i.out" 2>&1 & pids+=($!)
+  done
+  for p in "${pids[@]}"; do wait "$p"; done
+  : >"$S/stop"; wait "$sp"
+  cat "$S/peak.$label"
+}
+
+if [ "$MUTATE" = 1 ]; then
+  echo "== negative control: the bridge deleted from a copy of tests/run_tests.py =="
+  peak="$(measure_peak mutant)"
+  if [ "$peak" -gt "$BUDGET" ]; then
+    echo "MUTATION KILLED: without the bridge the peak was $peak slots, over the budget of $BUDGET"
+    exit 0
+  fi
+  echo "MUTATION SURVIVED: peak $peak did not exceed the budget of $BUDGET; the test cannot see a missing bridge"
+  exit 1
+fi
+
+echo "== 1. static: every nix build argv in tests/*.py goes through the bridge =="
+cat >"$S/scan.py" <<'EOF2'
+# Prints "<file>:<line> bridged|UNBRIDGED" for every list literal holding "nix" directly followed by
+# "build", wherever the elements sit on separate lines.
+import ast, sys
+for path in sys.argv[1:]:
+    for node in ast.walk(ast.parse(open(path).read(), path)):
+        if not isinstance(node, ast.List):
+            continue
+        words = [e.value if isinstance(e, ast.Constant) else None for e in node.elts]
+        for i in range(len(words) - 1):
+            if words[i] == "nix" and words[i + 1] == "build":
+                first = node.elts[0]
+                ok = (i == 1 and isinstance(first, ast.Starred)
+                      and isinstance(first.value, ast.Name) and first.value.id == "RQ_BRIDGE")
+                print("%s:%d %s" % (path, node.lineno, "bridged" if ok else "UNBRIDGED"))
+EOF2
+builds="$(python3 -I "$S/scan.py" "$REPO_ROOT"/tests/*.py)" || die "scan failed"
+assert_ge "tests/ has at least one nix build" 1 "$(printf '%s\n' "$builds" | grep -c . || true)"
+assert_eq "every nix build list starts with *RQ_BRIDGE" "" "$(printf '%s\n' "$builds" | grep UNBRIDGED || true)"
+
+echo "== 2. nimble_binary() =="
+: >"$NIX_STUB_LOG"
+out="$(nimble 2>"$S/nimble.err")"; assert_eq "nimble_binary() succeeds" 0 "$?"
+assert_eq "it returns the bin/nimble of the path nix printed" "/nix/store/00000000000000000000000000000000-nimble-stub/bin/nimble" "$out"
+line="$(cat "$NIX_STUB_LOG")"
+case "$line" in
+  "nix-build W="[0-9]*" [build] [--max-jobs] [1] [--cores] ["[0-9]*"] [--no-link] [--print-out-paths] [$TREE#nimble]") pass "--max-jobs 1 --cores N right after build; the rest of argv unchanged and in order" ;;
+  *) fail "build argv: [$line]" ;;
+esac
+
+echo "== 3. concurrency: $SESSIONS sessions, budget $BUDGET =="
+peak="$(measure_peak on)"
+assert_le "the peak slots in use never exceed the budget" "$BUDGET" "$peak"
+assert_ge "the peak exceeds 1 (the builds really ran in parallel)" 2 "$peak"
+assert_eq "every session ran its build" "$SESSIONS" "$(grep -c '^nix-build ' "$NIX_STUB_LOG")"
+assert_eq "every session got the store path back" "$SESSIONS" "$(cat "$S"/session.on.*.out | grep -c -- '-nimble-stub/bin/nimble$')"
+
+echo "== 4. failure =="
+err="$(NIX_STUB_FAIL=1 nimble 2>&1)"; assert_eq "a failed build fails nimble_binary()" 1 "$?"
+assert_contains "the failure carries nix's message" "stub build failed" "$err"
+"$REPO_ROOT/scripts/runquota-bridge.sh" >/dev/null 2>&1; assert_eq "no verb is a usage error" 2 "$?"
+"$REPO_ROOT/scripts/runquota-bridge.sh" run nix build >/dev/null 2>&1; assert_eq "a missing -- is a usage error" 2 "$?"
+
+echo "== 5. the escape hatch and its controls =="
+: >"$NIX_STUB_LOG"
+RQ='' "$REPO_ROOT/scripts/runquota-bridge.sh" run -- nix build .#x >/dev/null
+assert_eq "RQ= runs nix with no lease and no width flag" "nix-build W=unset [build] [.#x]" "$(cat "$NIX_STUB_LOG")"
+peak_off="$(RQ='' measure_peak off)"
+assert_ge "RQ= turns the bridge off: the same sessions then exceed the budget" $((BUDGET + 1)) "$peak_off"
+# A runquota that predates the verb prints usage and exits 0 -- it must not be used.
+mkdir -p "$S/old"; printf '#!/usr/bin/env bash\necho "usage: runquota ..."; exit 0\n' >"$S/old/runquota"; chmod +x "$S/old/runquota"
+: >"$NIX_STUB_LOG"
+PATH="$S/old:$PATH" "$REPO_ROOT/scripts/runquota-bridge.sh" run -- nix build .#x >/dev/null
+assert_eq "a runquota without the run verb is not used; nix runs unchanged" "nix-build W=unset [build] [.#x]" "$(cat "$NIX_STUB_LOG")"
+# A PATH of symlinks to just the tools the script and the stub use: whole tool directories can also
+# hold `runquota`, which would defeat the control.
+mkdir -p "$S/nort"
+for t in bash env tr dirname basename seq sleep cat; do ln -sf "$(command -v "$t")" "$S/nort/$t"; done
+: >"$NIX_STUB_LOG"
+PATH="$S/bin:$S/nort" "$REPO_ROOT/scripts/runquota-bridge.sh" run -- nix build .#x >/dev/null
+assert_eq "with no runquota on PATH nix runs unchanged" "nix-build W=unset [build] [.#x]" "$(cat "$NIX_STUB_LOG")"
+
+echo
+echo "test_runquota_bridge: $PASS passed, $FAILED failed"
+[ "$FAILED" = 0 ]
