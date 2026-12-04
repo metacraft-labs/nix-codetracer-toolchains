@@ -47,7 +47,9 @@
 #   6. NEGATIVE CONTROL (--mutate): the bridge is deleted from a copy of run_tests.py and the same
 #      measurement must then exceed the budget. Prints "MUTATION KILLED" when it does.
 #
-# Needs runquota and runquotad on PATH; not run in CI, whose shells carry no runquota yet.
+# Needs runquota and runquotad on PATH (Linux only: it reads /proc). The flake's default and
+# runquota-bridge-test shells carry them; CI runs this and --mutate in the latter, in the
+# runquota-bridge job of .github/workflows/ci.yml.
 # Usage: tests/test_runquota_bridge.sh [--mutate]
 set -uo pipefail
 

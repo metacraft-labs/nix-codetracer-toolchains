@@ -4,6 +4,12 @@
   inputs = {
     nixos-modules.url = "github:metacraft-labs/devops-modules";
 
+    # The org's single Reprobuild pin (pins/reprobuild.json); runquota is read
+    # from it below. No follows override into nixos-modules: the devops-modules
+    # revision this lock holds has no such input, and the override would warn on
+    # every evaluation.
+    metacraft-github-actions.url = "github:metacraft-labs/metacraft-github-actions/dev";
+
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-25.11";
     flake-parts.follows = "nixos-modules/flake-parts";
 
@@ -155,6 +161,17 @@
             fenix = fenix.packages.${system};
             zig-overlay = zig-overlay.packages.${system};
           };
+
+          # RunQuota (`runquota` and `runquotad`), needed by tests/test_runquota_bridge.sh.
+          # It is the runquota the pinned repro locks: the runquota-src input of the
+          # Reprobuild named by the org's single Reprobuild pin, pins/reprobuild.json in
+          # metacraft-github-actions (devops-modules reads the same pin for its
+          # packages.<system>.runquota). It is read here directly, so this repository's
+          # runquota does not depend on how far behind its locked devops-modules is.
+          # getFlake is pure here: the pin's flakeRef carries both rev and narHash.
+          runquota =
+            (builtins.getFlake inputs.metacraft-github-actions.pins.reprobuild.flakeRef)
+            .inputs.runquota-src.packages.${system}.default;
         in
         {
           # Export all toolchain packages
@@ -230,6 +247,10 @@
                 # Utilities
                 pkgs.just
                 pkgs.figlet
+
+                # For tests/test_runquota_bridge.sh, so the test runs here as in CI.
+                runquota
+                pkgs.procps
               ]
             );
 
@@ -237,6 +258,18 @@
               figlet "CT Toolchains"
               echo "All CodeTracer language toolchains are available"
             '';
+          };
+
+          # The shell CI runs tests/test_runquota_bridge.sh in. Only what the test calls: it
+          # stubs `nix` and never builds a toolchain, so the default shell's compilers would
+          # only cost CI a download. mkShellNoCC's stdenv supplies bash, coreutils, gawk, grep
+          # and sed; procps supplies `ps`, which the test uses to find and stop its processes.
+          devShells.runquota-bridge-test = pkgs.mkShellNoCC {
+            packages = [
+              runquota
+              pkgs.python3
+              pkgs.procps
+            ];
           };
 
           # Minimal shell for specific language testing
