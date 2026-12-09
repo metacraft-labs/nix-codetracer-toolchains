@@ -56,6 +56,7 @@ TESTS = {
     "ada-systems": ("check_ada_systems.py", lambda: []),
     "ci-package-inventory": ("check_ci_package_inventory.py", lambda: []),
     "nimble-git-env": ("check_nimble_git_env.py", lambda: [nimble_binary()]),
+    "flake-evaluates-with-oldest-nix": ("check_flake_evaluates_with_oldest_nix.py", lambda: []),
 }
 
 
