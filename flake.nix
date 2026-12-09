@@ -2,12 +2,19 @@
   description = "CodeTracer Toolchains - Multi-language toolchain management for CodeTracer projects";
 
   inputs = {
-    nixos-modules.url = "github:metacraft-labs/devops-modules";
+    nixos-modules = {
+      url = "github:metacraft-labs/devops-modules";
+      # devops-modules reads Reprobuild from its own metacraft-github-actions
+      # input (`nixos-modules.reprobuild`); following ours keeps one
+      # Reprobuild pin in this flake. Keep every override here one input
+      # deep: Nix 2.28.5, which consumers' dev shells evaluate this flake
+      # with, cannot read `a.inputs.b.inputs.c.follows`
+      # (tests/check_flake_evaluates_with_oldest_nix.py).
+      inputs.metacraft-github-actions.follows = "metacraft-github-actions";
+    };
 
     # The org's single Reprobuild pin (pins/reprobuild.json); runquota is read
-    # from it below. No follows override into nixos-modules: the devops-modules
-    # revision this lock holds has no such input, and the override would warn on
-    # every evaluation.
+    # from it below.
     metacraft-github-actions.url = "github:metacraft-labs/metacraft-github-actions/dev";
 
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-25.11";
