@@ -54,3 +54,89 @@ jobs:
             "self-hosted", "macos", "arm64"
           ]
         }
+
+  # The repository's tests are the scripts in tests/. They call nix
+  # themselves (`nix eval` across every declared system, `nix build .#nimble`,
+  # a real `nimble install`), so they cannot be sandboxed flake checks and the
+  # matrix above never runs them. tests/run_tests.py runs them and prints one
+  # PASS/FAIL line each plus a TEST-COUNTS line; tests/check_tests_are_scheduled.py
+  # fails if a tests/check_*.py is left out of it or this step disappears.
+  #
+  # The evaluation checks cover every declared system from one host, which is
+  # how aarch64-linux gets checked at all (the matrix builds only x86_64-linux
+  # and aarch64-darwin), so they run once, here.
+  tests-x86_64-linux:
+    name: tests | x86_64-linux
+    runs-on: [self-hosted, linux, x64]
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+      - name: Setup Nix
+        uses: metacraft-labs/devops-modules/.github/setup-nix@dev
+        with:
+          trusted-public-keys: ${{ vars.TRUSTED_PUBLIC_KEYS }}
+          substituters: ${{ vars.SUBSTITUTERS }}
+          nix-github-token: ${{ secrets.NIX_GITHUB_TOKEN || secrets.GH_READ_METACRAFT_PRIVATE_REPOS || github.token }}
+          attic-token: ${{ secrets.ATTIC_PULL_TOKEN || secrets.ATTIC_TOKEN }}
+      - name: Run tests/
+        run: |
+          nix shell --inputs-from . nixpkgs#python3 nixpkgs#git --command \
+            python3 tests/run_tests.py
+
+  # tests/test_runquota_bridge.sh proves that the heavy `nix build .#nimble` of
+  # tests/run_tests.py takes a RunQuota lease and stays within its budget,
+  # against a private runquotad and the real `runquota run`. A build that lost
+  # its bridge still passes (it only runs wider), so nothing else notices.
+  # It is not a tests/check_*.py and run_tests.py does not run it: it needs
+  # runquota and runquotad, which the shell of the job above does not carry,
+  # and exits 2 without them, which fails this job rather than skipping. The
+  # runquota-bridge-test shell supplies them from the pinned Reprobuild and
+  # nothing heavy (the test stubs `nix`). It reads /proc, so it is Linux-only.
+  runquota-bridge-x86_64-linux:
+    name: runquota-bridge | x86_64-linux
+    runs-on: [self-hosted, linux, x64]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Setup Nix
+        uses: metacraft-labs/devops-modules/.github/setup-nix@dev
+        with:
+          trusted-public-keys: ${{ vars.TRUSTED_PUBLIC_KEYS }}
+          substituters: ${{ vars.SUBSTITUTERS }}
+          nix-github-token: ${{ secrets.NIX_GITHUB_TOKEN || secrets.GH_READ_METACRAFT_PRIVATE_REPOS || github.token }}
+          attic-token: ${{ secrets.ATTIC_PULL_TOKEN || secrets.ATTIC_TOKEN }}
+      # -i: only the shell's PATH, so a runquota on the runner's own PATH
+      # cannot stand in for the one the shell must provide.
+      - name: RunQuota bridge test
+        run: |
+          nix develop -i -k HOME -k USER .#runquota-bridge-test --command \
+            bash tests/test_runquota_bridge.sh
+      # The negative control: the same measurement with the bridge deleted
+      # from a copy of run_tests.py must exceed the budget ("MUTATION
+      # KILLED", exit 0). It is what shows the test above can fail, so it
+      # runs even when that test failed.
+      - name: RunQuota bridge test (negative control)
+        if: always()
+        run: |
+          nix develop -i -k HOME -k USER .#runquota-bridge-test --command \
+            bash tests/test_runquota_bridge.sh --mutate
+
+  # nimble-git-env exercises the nimble built for the host, so the macOS
+  # leg runs it against the aarch64-darwin build too.
+  tests-aarch64-darwin:
+    name: tests | aarch64-darwin
+    runs-on: [self-hosted, macos, arm64]
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+      - name: Setup Nix
+        uses: metacraft-labs/devops-modules/.github/setup-nix@dev
+        with:
+          trusted-public-keys: ${{ vars.TRUSTED_PUBLIC_KEYS }}
+          substituters: ${{ vars.SUBSTITUTERS }}
+          nix-github-token: ${{ secrets.NIX_GITHUB_TOKEN || secrets.GH_READ_METACRAFT_PRIVATE_REPOS || github.token }}
+          attic-token: ${{ secrets.ATTIC_PULL_TOKEN || secrets.ATTIC_TOKEN }}
+      - name: Run tests/ (host-specific)
+        run: |
+          nix shell --inputs-from . nixpkgs#python3 nixpkgs#git --command \
+            python3 tests/run_tests.py nimble-git-env
