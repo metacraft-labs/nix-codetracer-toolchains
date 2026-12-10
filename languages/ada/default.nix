@@ -83,9 +83,15 @@ let
           # Bootstrap-built Ada host generators need their matching libgcc ABI.
           hostGeneratorRuntime =
             "DYLD_LIBRARY_PATH=\"${bootstrapCompiler}/lib$" + "\${DYLD_LIBRARY_PATH:+:$$DYLD_LIBRARY_PATH}\"";
-          bindHostGenerator = original: replacement: ''
-            if [ "$(grep -Fxc ${pkgs.lib.escapeShellArg original} gcc/ada/Make-generated.in)" -ne 1 ]; then
-              printf '%s\n' 'GNAT host generator command changed; refusing runtime binding' >&2
+          # Each exact original command line must occur once. A refusal names
+          # the command and the number of exact lines found, so a GCC bump says
+          # which command changed. grep -c exits 1 on a zero count; `|| true`
+          # keeps errexit from stopping the build before the refusal prints.
+          bindHostGenerator = name: original: replacement: ''
+            originalCommandCount=$(grep -Fxc ${pkgs.lib.escapeShellArg original} gcc/ada/Make-generated.in) || true
+            if [ "$originalCommandCount" -ne 1 ]; then
+              printf 'GNAT host generator command changed; refusing runtime binding of %s: found %s exact original lines in %s, expected 1\n' \
+                ${pkgs.lib.escapeShellArg name} "$originalCommandCount" gcc/ada/Make-generated.in >&2
               exit 1
             fi
             substituteInPlace gcc/ada/Make-generated.in \
@@ -111,9 +117,12 @@ let
                 )
               }
           '';
-          bindOsconsHostGenerator = original: replacement: ''
-            if [ "$(grep -Fxc ${pkgs.lib.escapeShellArg original} gcc/ada/gcc-interface/Makefile.in)" -ne 1 ]; then
-              printf '%s\n' 'GNAT xoscons host command changed; refusing runtime binding' >&2
+          # As bindHostGenerator, for the two xoscons commands.
+          bindOsconsHostGenerator = name: original: replacement: ''
+            originalCommandCount=$(grep -Fxc ${pkgs.lib.escapeShellArg original} gcc/ada/gcc-interface/Makefile.in) || true
+            if [ "$originalCommandCount" -ne 1 ]; then
+              printf 'GNAT xoscons host command changed; refusing runtime binding of %s: found %s exact original lines in %s, expected 1\n' \
+                ${pkgs.lib.escapeShellArg name} "$originalCommandCount" gcc/ada/gcc-interface/Makefile.in >&2
               exit 1
             fi
             substituteInPlace gcc/ada/gcc-interface/Makefile.in \
@@ -207,11 +216,22 @@ let
             + "\n}\n_ct_gnat_native_postpatch_trace\n"
             + pkgs.lib.optionalString nativeAppleSilicon (
               bindDarwinDefaults
-              + bindHostGenerator "\tcd ada/gen_il; gnatmake -q -g $(GEN_IL_FLAGS) gen_il-main" "\tcd ada/gen_il; ${hostGeneratorRuntime} ${bootstrap}/bin/gnatmake -q -g $(GEN_IL_FLAGS) gen_il-main"
-              + bindHostGenerator "\t- cd ada/gen_il; ./gen_il-main" "\t- cd ada/gen_il; ${hostGeneratorRuntime} ./gen_il-main"
-              + bindHostGenerator "\tcd ada/bldtools/snamest; gnatmake -q xsnamest ; ./xsnamest" "\tcd ada/bldtools/snamest; ${hostGeneratorRuntime} ${bootstrap}/bin/gnatmake -q xsnamest ; ${hostGeneratorRuntime} ./xsnamest"
-              + bindOsconsHostGenerator "\t(cd ./bldtools/oscons ; gnatmake -q xoscons)" "\t(cd ./bldtools/oscons ; ${hostGeneratorRuntime} ${bootstrap}/bin/gnatmake -q xoscons)"
-              + bindOsconsHostGenerator "\t    ../bldtools/oscons/xoscons s-oscons)" "\t    ${hostGeneratorRuntime} ../bldtools/oscons/xoscons s-oscons)"
+              +
+                bindHostGenerator "gen_il compile" "\tcd ada/gen_il; gnatmake -q -g $(GEN_IL_FLAGS) gen_il-main"
+                  "\tcd ada/gen_il; ${hostGeneratorRuntime} ${bootstrap}/bin/gnatmake -q -g $(GEN_IL_FLAGS) gen_il-main"
+              +
+                bindHostGenerator "gen_il execution" "\t- cd ada/gen_il; ./gen_il-main"
+                  "\t- cd ada/gen_il; ${hostGeneratorRuntime} ./gen_il-main"
+              +
+                bindHostGenerator "xsnamest compile/execution"
+                  "\tcd ada/bldtools/snamest; gnatmake -q xsnamest ; ./xsnamest"
+                  "\tcd ada/bldtools/snamest; ${hostGeneratorRuntime} ${bootstrap}/bin/gnatmake -q xsnamest ; ${hostGeneratorRuntime} ./xsnamest"
+              +
+                bindOsconsHostGenerator "xoscons compile" "\t(cd ./bldtools/oscons ; gnatmake -q xoscons)"
+                  "\t(cd ./bldtools/oscons ; ${hostGeneratorRuntime} ${bootstrap}/bin/gnatmake -q xoscons)"
+              +
+                bindOsconsHostGenerator "xoscons execution" "\t    ../bldtools/oscons/xoscons s-oscons)"
+                  "\t    ${hostGeneratorRuntime} ../bldtools/oscons/xoscons s-oscons)"
             );
         }
       )
