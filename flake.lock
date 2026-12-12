@@ -1824,11 +1824,11 @@
         "vscode-server": "vscode-server"
       },
       "locked": {
-        "lastModified": 1796776554,
-        "narHash": "sha256-fMA8Zcpn1/+GHsfqSxI8v4RHiUnSZ0Gb6h78REZaHYs=",
+        "lastModified": 1796988375,
+        "narHash": "sha256-DVOgq2v9KG+maC7o01zPWZt1ga+XIEO/L6S5KyCqzFc=",
         "owner": "metacraft-labs",
         "repo": "devops-modules",
-        "rev": "e54418ad354c8224c43e97bfe022e2492866fed9",
+        "rev": "d23a2edd79e82d5812a1a161e88fa3c46dddb00b",
         "type": "github"
       },
       "original": {
