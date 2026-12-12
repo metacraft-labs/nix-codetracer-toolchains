@@ -21,9 +21,9 @@ Cases, all against the real flake and the real Nix 2.28.5:
 
 1. Nix 2.28.5 reads the committed lock without updating it.
 2. Nix 2.28.5 locks a consumer flake that takes this checkout as an input,
-   the path that failed.
+    the path that failed.
 3. No node of flake.lock is spectrum or comes from spectrum-os.org, which
-   stopped answering on 2026-11-19 and breaks `nix flake archive`.
+    stopped answering on 2026-11-19 and breaks `nix flake archive`.
 
 The floor is reprobuild's stdlib selector (CanonicalNixpkgsRev in
 libs/repro_dsl_stdlib/src/repro_dsl_stdlib/nixpkgs_pin.nim and the
