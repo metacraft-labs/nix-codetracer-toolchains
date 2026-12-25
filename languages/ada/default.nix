@@ -67,14 +67,13 @@ let
         old:
         let
           targetName = "gcc-13-darwin-aarch64-support.patch";
-          matching = builtins.filter (
-            patch:
-            builtins.baseNameOf (toString patch)
-            == "primbvxya494zf2b4zpbh7qaygijw1vk-gcc-13-darwin-aarch64-support.patch"
-          ) old.patches;
-          originalPatch =
-            assert builtins.length matching == 1;
-            builtins.head matching;
+          # nixpkgs' patch, selected by its fixed-output store path. A changed
+          # patch gets a new store path, so it is not selected at all.
+          originalName = "primbvxya494zf2b4zpbh7qaygijw1vk-gcc-13-darwin-aarch64-support.patch";
+          isOriginalPatch = patch: builtins.baseNameOf (toString patch) == originalName;
+          matching = builtins.filter isOriginalPatch old.patches;
+          # Reached only through the attributes below, after the count check.
+          originalPatch = builtins.head matching;
           originalText =
             assert
               builtins.hashFile "sha256" originalPatch
@@ -127,6 +126,11 @@ let
               originalText
           );
         in
+        # Checked here, before any attribute, rather than where `patches` swaps
+        # the selected patch: with nothing selected nothing is swapped, so a
+        # check there would never run and nixpkgs' changed patch would be kept.
+        assert pkgs.lib.assertMsg (builtins.length matching == 1)
+          "GNAT Darwin patch composition: found ${toString (builtins.length matching)} gcc13 patches named ${originalName}, expected exactly 1";
         {
           # Dependency setup hooks reset CC before preConfigure.
           preConfigure = (old.preConfigure or "") + ''
@@ -188,18 +192,9 @@ let
             done
           '';
           # Parse gettext declarations before defining the setlocale fallback.
-          patches =
-            (map (
-              patch:
-              if
-                builtins.baseNameOf (toString patch)
-                == "primbvxya494zf2b4zpbh7qaygijw1vk-gcc-13-darwin-aarch64-support.patch"
-              then
-                composedPatch
-              else
-                patch
-            ) old.patches)
-            ++ [ ../c-cpp/gcc13-gettext-order.patch ];
+          patches = (map (patch: if isOriginalPatch patch then composedPatch else patch) old.patches) ++ [
+            ../c-cpp/gcc13-gettext-order.patch
+          ];
           # Scope tracing to the original hook and restore inherited shell options.
           postPatch =
             "_ct_gnat_native_postpatch_trace() {\nlocal -\nset -x\n"

@@ -54,6 +54,7 @@ def nimble_binary():
 TESTS = {
     "tests-are-scheduled": ("check_tests_are_scheduled.py", lambda: []),
     "ada-systems": ("check_ada_systems.py", lambda: []),
+    "ada-darwin-patch-guard": ("check_ada_darwin_patch_guard.py", lambda: []),
     "ci-package-inventory": ("check_ci_package_inventory.py", lambda: []),
     "nimble-git-env": ("check_nimble_git_env.py", lambda: [nimble_binary()]),
     "flake-evaluates-with-oldest-nix": ("check_flake_evaluates_with_oldest_nix.py", lambda: []),
