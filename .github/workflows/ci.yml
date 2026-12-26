@@ -24,10 +24,12 @@ concurrency:
 
 jobs:
   lint:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     uses: metacraft-labs/devops-modules/.github/workflows/reusable-lint.yml@dev
     secrets:
       NIX_GITHUB_TOKEN: ${{ secrets.NIX_GITHUB_TOKEN || secrets.GH_READ_METACRAFT_PRIVATE_REPOS || github.token }}
   ci:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     uses: metacraft-labs/devops-modules/.github/workflows/reusable-flake-checks-ci-matrix.yml@dev
     secrets:
       NIX_GITHUB_TOKEN: ${{ secrets.NIX_GITHUB_TOKEN || secrets.GH_READ_METACRAFT_PRIVATE_REPOS || github.token }}
@@ -66,6 +68,7 @@ jobs:
   # how aarch64-linux gets checked at all (the matrix builds only x86_64-linux
   # and aarch64-darwin), so they run once, here.
   tests-x86_64-linux:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     name: tests | x86_64-linux
     runs-on: [self-hosted, linux, x64]
     timeout-minutes: 120
@@ -93,6 +96,7 @@ jobs:
   # runquota-bridge-test shell supplies them from the pinned Reprobuild and
   # nothing heavy (the test stubs `nix`). It reads /proc, so it is Linux-only.
   runquota-bridge-x86_64-linux:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     name: runquota-bridge | x86_64-linux
     runs-on: [self-hosted, linux, x64]
     timeout-minutes: 30
@@ -124,6 +128,7 @@ jobs:
   # nimble-git-env exercises the nimble built for the host, so the macOS
   # leg runs it against the aarch64-darwin build too.
   tests-aarch64-darwin:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     name: tests | aarch64-darwin
     runs-on: [self-hosted, macos, arm64]
     timeout-minutes: 120
