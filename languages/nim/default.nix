@@ -13,8 +13,9 @@
 { pkgs }:
 let
   # Nim versions and their corresponding hashes
-  # To add a new version:
-  #   nix-prefetch-url https://nim-lang.org/download/nim-X.Y.Z.tar.xz
+  # To add a new version (the release tarball is published both as a GitHub
+  # release asset and on nim-lang.org; fetchurl tries them in that order):
+  #   nix-prefetch-url https://github.com/nim-lang/website/releases/download/downloads/nim-X.Y.Z.tar.xz
   #   nix hash convert --hash-algo sha256 --to sri <hash>
   versions = {
     "1.6.20" = "sha256-/+0EdQTR/K9hDw3Xzz4Ce+kaKSsMnFEWFQTC87mE/7k=";
@@ -30,7 +31,10 @@ let
       inherit version;
       pname = "nim";
       src = pkgs.fetchurl {
-        url = "https://nim-lang.org/download/nim-${version}.tar.xz";
+        urls = [
+          "https://github.com/nim-lang/website/releases/download/downloads/nim-${version}.tar.xz"
+          "https://nim-lang.org/download/nim-${version}.tar.xz"
+        ];
         inherit hash;
       };
       # Clear nixpkgs patches - they're version-specific and don't apply to other versions.

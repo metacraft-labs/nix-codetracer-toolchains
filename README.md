@@ -143,11 +143,14 @@ pkgs.codetracer-toolchains.asm.qemu           # Emulator for testing
 
 ### Nim
 
-Edit `languages/nim/default.nix` and add to the `versions` attribute:
+Edit `languages/nim/default.nix` and add to the `versions` attribute. The
+release tarball is published both as an asset of the `nim-lang/website`
+"downloads" release on GitHub and on nim-lang.org; the source fetch tries them
+in that order.
 
 ```bash
 # Get the hash for a new version
-nix-prefetch-url https://nim-lang.org/download/nim-X.Y.Z.tar.xz
+nix-prefetch-url https://github.com/nim-lang/website/releases/download/downloads/nim-X.Y.Z.tar.xz
 nix hash convert --hash-algo sha256 --to sri <hash>
 ```
 
